@@ -16,7 +16,7 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 
-import { handleDrugBankInfo } from './drugbank-api.js';
+import { checkDatabase, handleDrugBankInfo } from './drugbank-api.js';
 
 /**
  * MCP Server instance
@@ -249,7 +249,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
  */
 async function main() {
   console.error('[DrugBank MCP] Starting server...');
-  console.error('[DrugBank MCP] Database will load on first query');
+  await checkDatabase();
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

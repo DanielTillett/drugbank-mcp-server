@@ -25,12 +25,12 @@
   "author": "Joan Saez-Pons",
   "license": "MIT",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
-    "better-sqlite3": "^12.5.0",
-    "fast-xml-parser": "^4.3.0",
-    "xml-stream": "^0.4.5"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "better-sqlite3": "^13.2.0",
+    "fast-xml-parser": "^5.12.1",
+    "saxes": "^6.0.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=26.0.0"
   }
 }

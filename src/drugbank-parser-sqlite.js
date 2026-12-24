@@ -25,7 +25,7 @@ let db = null;
 function getDb() {
   if (!db) {
     db = new Database(DB_FILE, { readonly: true });
-    db.pragma('journal_mode = WAL');
+    if (!db.prepare('SELECT drugbank_id FROM drugs LIMIT 1').get()) throw new Error('Empty DrugBank database');
     console.error('[DrugBank Parser] Connected to SQLite database');
   }
   return db;
@@ -380,7 +380,7 @@ export function extractDrugDetails(drug) {
   };
 }
 
-// Dummy load function for compatibility
+// Check the schema and a real row before advertising the server.
 export async function loadDatabase() {
   getDb();
   return true;

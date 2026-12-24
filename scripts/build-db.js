@@ -13,7 +13,8 @@
  */
 
 import Database from 'better-sqlite3';
-import XmlStream from 'xml-stream';
+import { parseHalfLifeToHours } from './half-life.js';
+import { SaxesParser } from 'saxes';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -32,21 +33,13 @@ console.log('[DB Builder] Using streaming XML parser for 1.5GB file...');
 
 const startTime = Date.now();
 
-// Ensure data directory exists
-if (!fs.existsSync(DATA_DIR)) {
-  console.log('[DB Builder] Creating data directory...');
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-
-// Delete existing database
-if (fs.existsSync(DB_FILE)) {
-  console.log('[DB Builder] Removing existing database...');
-  fs.unlinkSync(DB_FILE);
-}
-
-// Create database
-const db = new Database(DB_FILE);
-db.pragma('journal_mode = WAL');
+// Build beside the current database so a failed import never replaces it.
+fs.accessSync(XML_FILE, fs.constants.R_OK);
+const staging = fs.mkdtempSync(path.join(DATA_DIR, '.import-'));
+const candidate = path.join(staging, 'drugbank.db');
+process.on('exit', () => fs.rmSync(staging, { recursive: true, force: true }));
+const db = new Database(candidate);
+db.pragma('journal_mode = DELETE');
 db.pragma('synchronous = NORMAL');
 db.pragma('cache_size = 10000');
 
@@ -246,7 +239,6 @@ function getPrimaryDrugBankId(drug) {
   let ids = drug['drugbank-id'];
   if (!Array.isArray(ids)) ids = [ids];
 
-  // xml-stream uses '$' for attributes and '$text' for text
   const primaryId = ids.find(id => {
     if (typeof id === 'string') return false;
     return id.$?.primary === 'true' || id.$?.primary === true;
@@ -279,13 +271,13 @@ function extractGroups(drug) {
 function extractCategories(drug) {
   const cats = drug.categories?.category || [];
   const catArray = extractArray(cats);
-  return catArray.map(cat => typeof cat === 'string' ? cat : cat.category || cat['#text']).filter(Boolean);
+  return catArray.map(cat => typeof cat === 'string' ? cat : cat.category || cat.$text).filter(Boolean);
 }
 
 function extractSynonyms(drug) {
   const syns = drug.synonyms?.synonym || [];
   const synArray = extractArray(syns);
-  return synArray.map(syn => typeof syn === 'string' ? syn : syn['#text']).filter(Boolean);
+  return synArray.map(syn => typeof syn === 'string' ? syn : syn.$text).filter(Boolean);
 }
 
 function extractCalculatedProperties(drug) {
@@ -312,7 +304,7 @@ function extractDrugInteractions(drug) {
   const interactions = drug['drug-interactions']?.['drug-interaction'] || [];
   const intArray = extractArray(interactions);
   return intArray.map(int => ({
-    drugbank_id: int['drugbank-id'] || null,
+    drugbank_id: extractArray(int['drugbank-id'])[0] || null,
     name: int.name || null,
     description: int.description || null
   }));
@@ -370,7 +362,7 @@ function extractSalts(drug) {
   const salts = drug.salts?.salt || [];
   const saltArray = extractArray(salts);
   return saltArray.map(s => {
-    // drugbank-id can be an array (due to xml.collect) or a single value
+    // drugbank-id can be an array or a single value
     let saltId = null;
     const dbId = s['drugbank-id'];
     if (dbId) {
@@ -400,6 +392,8 @@ function extractPathways(drug) {
   const pathways = drug.pathways?.pathway || [];
   const pathwayArray = extractArray(pathways);
   return pathwayArray.map(p => ({
+    drugs: p.drugs,
+    enzymes: p.enzymes,
     smpdb_id: p['smpdb-id'] || null,
     name: p.name || null,
     category: p.category || null
@@ -409,12 +403,7 @@ function extractPathways(drug) {
 function extractProducts(drug) {
   const products = drug.products?.product || [];
   const productArray = extractArray(products);
-  return productArray.map(p => ({
-    name: p.name || null,
-    labeller: p.labeller || null,
-    country: p.country || null,
-    approved: p.approved || null
-  }));
+  return productArray;
 }
 
 function extractAtcCodes(drug) {
@@ -422,110 +411,51 @@ function extractAtcCodes(drug) {
   const codeArray = extractArray(codes);
   return codeArray.map(code => {
     if (typeof code === 'string') return code;
-    // xml-stream uses '$' for attributes
     return code.$?.code || code.$text || null;
   }).filter(Boolean);
 }
 
-/**
- * Parse half-life text into hours (normalized)
- * Handles various formats like:
- * - "4-5 hours"
- * - "11-12 min"
- * - "25 ± 10 hours"
- * - "approximately 10 minutes"
- * - "1.3 hours"
- * - "3.5h"
- * - "2 days"
- * Returns the average/middle value in hours, or null if unparseable
- */
-function parseHalfLifeToHours(halfLifeText) {
-  if (!halfLifeText || typeof halfLifeText !== 'string') return null;
-
-  // Normalize text
-  const text = halfLifeText.toLowerCase().trim();
-
-  // Common patterns to extract numeric values with units
-  const patterns = [
-    // Range with hyphen: "4-5 hours", "11-12 min"
-    /(\d+(?:\.\d+)?)\s*[-\u2013to]+\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|min|days?|d|weeks?|wks?|w)/i,
-    // With \u00b1 or plus/minus: "25 \u00b1 10 hours"
-    /(\d+(?:\.\d+)?)\s*[\u00b1\+\-\/]\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|min|days?|d|weeks?|wks?|w)/i,
-    // Simple value with unit: "1.3 hours", "10 minutes"
-    /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|min|days?|d|weeks?|wks?|w)/i,
-    // Approximate: "approximately 10 minutes"
-    /(?:approximately|about|~|circa|around)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|min|days?|d|weeks?|wks?|w)/i,
-  ];
-
-  for (const pattern of patterns) {
-    const match = text.match(pattern);
-    if (match) {
-      let value;
-      let unit = match[match.length - 1]; // Last capture group is always unit
-
-      if (match.length === 4) {
-        // Range or \u00b1: take average
-        const val1 = parseFloat(match[1]);
-        const val2 = parseFloat(match[2]);
-        value = (val1 + val2) / 2;
-      } else {
-        value = parseFloat(match[1]);
-      }
-
-      // Convert to hours
-      if (/^(minutes?|mins?|min)$/i.test(unit)) {
-        return value / 60;
-      } else if (/^(days?|d)$/i.test(unit)) {
-        return value * 24;
-      } else if (/^(weeks?|wks?|w)$/i.test(unit)) {
-        return value * 24 * 7;
-      } else {
-        // hours
-        return value;
-      }
-    }
-  }
-
-  return null;
-}
-
-// Process drugs using streaming
-const stream = fs.createReadStream(XML_FILE);
-const xml = new XmlStream(stream);
-
-// Collect nested array elements - required for xml-stream to build arrays
-// Without these, only the last element of each type is preserved
-xml.collect('drugbank-id');
-xml.collect('group');
-xml.collect('category');
-xml.collect('synonym');
-xml.collect('property');
-xml.collect('external-identifier');
-xml.collect('drug-interaction');
-xml.collect('food-interaction');
-xml.collect('target');
-xml.collect('enzyme');
-xml.collect('carrier');
-xml.collect('transporter');
-xml.collect('pathway');
-xml.collect('product');
-xml.collect('atc-code');
-xml.collect('salt');
-
+// Keep only one top-level drug in memory. Nested drug references belong
+// to their pathway, and repeated sibling elements become arrays.
+const xml = new SaxesParser();
+const stack = [];
 let count = 0;
-let seenIds = new Set();
+const seenIds = new Set();
 
-xml.on('endElement: drug', function(drug) {
+xml.on('opentag', ({ name, attributes }) => {
+  if (!stack.length && name !== 'drugbank') throw new Error('Expected drugbank root');
+  const fields = Object.create(null);
+  if (Object.keys(attributes).length) fields.$ = attributes;
+  stack.push({ name, fields, text: '' });
+});
+
+function appendText(text) {
+  if (stack.length > 1) stack.at(-1).text += text;
+}
+xml.on('text', appendText);
+xml.on('cdata', appendText);
+
+xml.on('closetag', () => {
+  const { name, fields, text } = stack.pop();
+  if (stack.length === 1 && name === 'drug') processRecord(fields);
+  if (stack.length < 2) return;
+  const content = text.trim();
+  const value = Object.keys(fields).length ? fields : content;
+  if (value === fields && content) fields.$text = content;
+  const parent = stack.at(-1).fields;
+  if (!(name in parent)) parent[name] = value;
+  else if (Array.isArray(parent[name])) parent[name].push(value);
+  else parent[name] = [parent[name], value];
+});
+
+function processRecord(drug) {
+  let drugbankId;
   try {
-    // Only process top-level drug elements (with type attribute)
-    // Skip nested drug references (they don't have type attribute)
-    if (!drug.$ || !drug.$.type) return;
+    if (!drug.$?.type) throw new Error('Missing drug type');
+    drugbankId = getPrimaryDrugBankId(drug);
+    if (!drugbankId) throw new Error('Missing primary DrugBank ID');
 
-    const drugbankId = getPrimaryDrugBankId(drug);
-    if (!drugbankId) return;
-
-    // Skip duplicates (xml-stream may emit multiple times for nested structures)
-    if (seenIds.has(drugbankId)) return;
+    if (seenIds.has(drugbankId)) throw new Error('Duplicate primary DrugBank ID');
     seenIds.add(drugbankId);
 
     const categories = extractCategories(drug);
@@ -590,19 +520,22 @@ xml.on('endElement: drug', function(drug) {
     }
   } catch (error) {
     console.error(`[DB Builder] Error processing drug ${drugbankId || 'unknown'}:`, error.message);
-    if (count < 5) {
-      console.error(`[DB Builder] Stack:`, error.stack);
-    }
+    process.exit(1);
   }
-});
+}
 
 xml.on('end', function() {
-  console.log(`[DB Builder] Inserted ${count} drugs`);
-  console.log('[DB Builder] Optimizing database...');
-
-  // Optimize
+  const inserted = db.prepare('SELECT count(*) FROM drugs').pluck().get();
+  if (!count || inserted !== count || db.pragma('quick_check', { simple: true }) !== 'ok') {
+    throw new Error('Incomplete or invalid database');
+  }
   db.pragma('optimize');
-
+  db.close();
+  if (['-wal', '-shm', '-journal'].some(suffix => fs.existsSync(DB_FILE + suffix))) {
+    throw new Error('Close and checkpoint the existing database before replacing it');
+  }
+  fs.renameSync(candidate, DB_FILE);
+  console.log('[DB Builder] Inserted', count, 'drugs');
   const duration = ((Date.now() - startTime) / 1000).toFixed(1);
   const size = (fs.statSync(DB_FILE).size / (1024 * 1024)).toFixed(1);
 
@@ -611,10 +544,14 @@ xml.on('end', function() {
   console.log(`[DB Builder] Size: ${size}MB`);
   console.log(`[DB Builder] Location: ${DB_FILE}`);
 
-  db.close();
 });
 
 xml.on('error', function(err) {
   console.error('[DB Builder] XML parsing error:', err);
   process.exit(1);
 });
+
+for await (const chunk of fs.createReadStream(XML_FILE, { encoding: 'utf8' })) {
+  xml.write(chunk);
+}
+xml.close();

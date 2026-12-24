@@ -10,6 +10,7 @@ dist/
 
 # Data directory (contains large database files)
 data/*.db
+data/.import-*/
 data/*.db-shm
 data/*.db-wal
 data/*.xml

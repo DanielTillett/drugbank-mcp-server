@@ -16,7 +16,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Path to the DrugBank XML file
-const DB_FILE = path.join(__dirname, '..', 'full database.xml');
+const dataPath = path.join(__dirname, '..', 'data', 'full database.xml');
+const DB_FILE = fs.existsSync(dataPath) ? dataPath : path.join(__dirname, '..', 'full database.xml');
 
 /**
  * XML Parser configuration

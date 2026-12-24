@@ -18,6 +18,11 @@ const __dirname = path.dirname(__filename);
 const DB_FILE = path.join(__dirname, '..', 'data', 'drugbank.db');
 const USE_SQLITE = fs.existsSync(DB_FILE);
 
+export async function checkDatabase() {
+  const records = await parser.loadDatabase();
+  if (records instanceof Map && !records.size) throw new Error('Empty DrugBank XML database');
+}
+
 let parser;
 if (USE_SQLITE) {
   console.error('[DrugBank API] Using SQLite database (fast mode)');
@@ -227,11 +232,11 @@ async function getDrugInteractions(params) {
     };
   }
 
-  const interactions = drug['drug-interactions']?.['drug-interaction'] || [];
+  const interactions = drug.drug_interactions || drug['drug-interactions']?.['drug-interaction'] || [];
   const interactionList = Array.isArray(interactions) ? interactions : [interactions];
 
   const results = interactionList.map(interaction => ({
-    drugbank_id: interaction['drugbank-id'] || null,
+    drugbank_id: [interaction.drugbank_id ?? interaction['drugbank-id']].flat()[0] ?? null,
     name: interaction.name || null,
     description: interaction.description || null
   }));
@@ -285,11 +290,11 @@ async function getPathways(params) {
     };
   }
 
-  const pathways = drug.pathways?.pathway || [];
+  const pathways = Array.isArray(drug.pathways) ? drug.pathways : drug.pathways?.pathway || [];
   const pathwayList = Array.isArray(pathways) ? pathways : [pathways];
 
   const results = pathwayList.map(pathway => ({
-    smpdb_id: pathway['smpdb-id'] || null,
+    smpdb_id: pathway.smpdb_id || pathway['smpdb-id'] || null,
     name: pathway.name || null,
     category: pathway.category || null,
     drugs: extractPathwayDrugs(pathway),
@@ -368,7 +373,7 @@ async function getProducts(params) {
     };
   }
 
-  const products = drug.products?.product || [];
+  const products = Array.isArray(drug.products) ? drug.products : drug.products?.product || [];
   const productList = Array.isArray(products) ? products : [products];
 
   // Filter by country if specified
