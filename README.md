@@ -1,56 +1,80 @@
-# Unofficial DB MCP Server
+# Unofficial DrugBank MCP server
 
-Model Context Protocol (MCP) server providing access to the comprehensive DB pharmaceutical database (17,430+ drugs).
+Search a local DrugBank database for drugs, categories, products and recorded interactions.
 
-## Features
+The code build does not supply data. Standalone use requires `data/drugbank.db`. BioClaw needs a closed, checkpointed database. Its integration tests use synthetic records.
 
-- **Single unified tool** with 16 methods
-- **High-performance SQLite backend**: <10ms queries, ~50-100MB memory usage
-- Access to 17,430 drug records (13,166 small molecules + 4,264 biotech)
-- Comprehensive pharmaceutical data including:
-  - Drug names, descriptions, classifications
-  - Clinical indications and mechanisms of action
-  - Chemical structures (SMILES, InChI)
-  - Drug interactions and contraindications
-  - Target proteins, enzymes, carriers, transporters
-  - Metabolic pathways
-  - Market products and regulatory information
-  - Pharmacokinetics (half-life search) and toxicity data
-  - Salt forms and external database identifiers
-  - Drug similarity search
+## Connect a client
 
-## Installation
+Use Node.js 26 or later. Run these commands in the repository directory.
 
-```bash
-# Clone and install dependencies
-cd drugbank-mcp-server
-npm install
+```sh
+npm ci
+npm run build:code
 ```
 
-**Obtain the DB database**:
-
-1. Download the full database ZIP from your DB account
-2. Extract the XML and place it at `data/full database.xml`
-
-```bash
-# Build the SQLite database and copy source files
-npm run build
-```
-
-## Usage 
+Replace `/absolute/path/to` with the directory that contains your checkout. Add this entry to your client’s Model Context Protocol (MCP) configuration. The client starts the server over standard input and output.
 
 ```json
 {
   "mcpServers": {
-    "db-mcp-server": {
+    "drugbank": {
       "command": "node",
-      "args": ["/path/to/db-mcp-server/build/index.js"]
+      "args": [
+        "/absolute/path/to/drugbank-mcp-server/build/index.js"
+      ]
     }
   }
 }
 ```
 
-## Tool 
+## Try a request
+
+Select `drugbank_info` in your MCP client. Pass this JSON as the tool arguments.
+
+```json
+{
+  "method": "search_by_name",
+  "query": "Acetylsalicylic"
+}
+```
+
+## Use with BioClaw
+
+Set `DRUGBANK_MCP_SERVER_PATH` in BioClaw’s `.env` to the absolute path of this checkout. Run `npm run test:drug-regulatory` from BioClaw to check the [whole suite](https://github.com/DanielTillett/bioclaw/blob/main/docs/servers.md). Prepare the other servers in the suite first.
+
+## Operation reference
+
+The server exposes 1 tool and 16 operations.
+
+### `drugbank_info`
+
+Pass one of these values in `method`. Use `tools/list` to check the input schema. Each row shows the other fields in one example request. A dash means the example used only `method`.
+
+| Method | Example fields |
+| --- | --- |
+| `search_by_name` | `query` |
+| `get_drug_details` | `drugbank_id` |
+| `search_by_indication` | `query` |
+| `search_by_target` | `target` |
+| `get_drug_interactions` | `drugbank_id` |
+| `search_by_atc_code` | `code` |
+| `get_pathways` | `drugbank_id` |
+| `search_by_structure` | `smiles` |
+| `get_products` | `drugbank_id` |
+| `search_by_category` | `category` |
+| `get_external_identifiers` | `drugbank_id` |
+| `search_by_halflife` | `min_hours`, `max_hours` |
+| `get_similar_drugs` | `drugbank_id` |
+| `search_by_carrier` | `carrier` |
+| `search_by_transporter` | `transporter` |
+| `get_salts` | `drugbank_id` |
+
+## Local data
+
+The code build leaves the database unchanged. If you have a licensed XML export, place it at `data/full database.xml`. Stop the server and back up your existing database before running `npm run build`. This command builds `data/drugbank.db` and copies the server code. Keep both the XML file and the database out of Git.
+
+## Method examples
 Single unified tool with multiple methods accessed via the `method` parameter.
 
 ### Methods
@@ -242,7 +266,7 @@ Get salt forms for a drug (different chemical forms like hydrochloride, sulfate)
 }
 ```
 
-## Example Queries with Claude
+## Example requests
 
 Once configured, you can ask Claude:
 
@@ -260,24 +284,6 @@ Once configured, you can ask Claude:
 - "What salt forms are available for leuprolide?"
 
 **Note**: Use chemical/generic names (acetylsalicylic acid, ibuprofen, acetaminophen) rather than brand names (Aspirin, Advil, Tylenol) for best results.
-
-## Performance
-
-### SQLite Mode (Default)
-- **All queries**: <10ms
-- **Memory usage**: ~50-100MB
-- **Database size**: 31.1MB (98% reduction from 1.5GB XML)
-- **FTS5 full-text search**: Fast name/indication lookups
-
-### XML Fallback Mode
-- **First query**: ~30-60 seconds (loads entire 1.5GB XML into memory)
-- **Subsequent queries**: <500ms (cached in memory)
-- **Memory usage**: ~2-3GB when database is loaded
-
-## Data Source
-
-- **Database**: DB (Full Database)
-- **Records**: 17,430 drugs (13,166 small molecules + 4,264 biotech)
 
 ## License
 
