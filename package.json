@@ -8,6 +8,7 @@
     "drugbank-mcp-server": "build/index.js"
   },
   "scripts": {
+    "test": "npm run build:code && node --test test/*.test.js",
     "download:db": "node scripts/download-db.js",
     "build:db": "node scripts/build-db.js",
     "build": "npm run build:db && node scripts/build.js",

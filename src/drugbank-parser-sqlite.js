@@ -400,50 +400,23 @@ export async function findSimilarDrugs(drugbankId, limit = 20) {
   // Get targets, categories, and ATC codes for the reference drug
   const refTargets = new Set((refDrug.targets || []).map(t => t.name?.toLowerCase()).filter(Boolean));
   const refCategories = new Set((refDrug.categories || []).map(c => (typeof c === 'string' ? c : c.category)?.toLowerCase()).filter(Boolean));
-  const refAtcCodes = new Set((refDrug.atc_codes || []).map(c => c?.substring(0, 5))); // Use first 5 chars (therapeutic level)
+  const refAtcCodes = new Set((refDrug.atc_codes || []).filter(c => typeof c === 'string' && c.length >= 5).map(c => c.slice(0, 5))); // Use first 5 chars (therapeutic level)
 
   if (refTargets.size === 0 && refCategories.size === 0 && refAtcCodes.size === 0) {
     return []; // No data to compare
   }
 
-  // Find candidate drugs (those sharing at least one target or category)
-  const candidateIds = new Set();
-
-  // Find drugs with shared targets
-  if (refTargets.size > 0) {
-    const targetStmt = database.prepare(`
-      SELECT DISTINCT drug_id FROM drug_targets
-      WHERE LOWER(target_name) IN (${[...refTargets].map(() => '?').join(',')})
-      AND drug_id != ?
-    `);
-    const targetDrugs = targetStmt.all(...refTargets, drugbankId);
-    targetDrugs.forEach(d => candidateIds.add(d.drug_id));
-  }
-
-  // Find drugs with shared categories
-  if (refCategories.size > 0) {
-    const catStmt = database.prepare(`
-      SELECT DISTINCT drug_id FROM drug_categories
-      WHERE LOWER(category) IN (${[...refCategories].map(() => '?').join(',')})
-      AND drug_id != ?
-    `);
-    const catDrugs = catStmt.all(...refCategories, drugbankId);
-    catDrugs.forEach(d => candidateIds.add(d.drug_id));
-  }
-
-  if (candidateIds.size === 0) return [];
-
-  // Score each candidate
+  // Scan only the scoring columns. A target/category join would omit ATC-only
+  // matches, and limiting candidates before ranking discards later matches.
   const scoredDrugs = [];
-  const candidateArray = [...candidateIds].slice(0, 500); // Limit candidates
-
-  for (const candId of candidateArray) {
-    const candDrug = await getDrugById(candId);
-    if (!candDrug) continue;
-
+  const rows = database.prepare(
+    'SELECT drugbank_id, targets, categories, atc_codes FROM drugs WHERE drugbank_id != ?'
+  );
+  for (const row of rows.iterate(drugbankId)) {
+    const candDrug = parseDrugRow(row);
     const candTargets = new Set((candDrug.targets || []).map(t => t.name?.toLowerCase()).filter(Boolean));
     const candCategories = new Set((candDrug.categories || []).map(c => (typeof c === 'string' ? c : c.category)?.toLowerCase()).filter(Boolean));
-    const candAtcCodes = new Set((candDrug.atc_codes || []).map(c => c?.substring(0, 5)));
+    const candAtcCodes = new Set((candDrug.atc_codes || []).filter(c => typeof c === 'string' && c.length >= 5).map(c => c.slice(0, 5)));
 
     // Calculate Jaccard similarity for each dimension
     const targetSim = jaccardSimilarity(refTargets, candTargets);
@@ -455,7 +428,7 @@ export async function findSimilarDrugs(drugbankId, limit = 20) {
 
     if (score > 0) {
       scoredDrugs.push({
-        drug: candDrug,
+        id: row.drugbank_id,
         similarity_score: Math.round(score * 1000) / 1000,
         target_similarity: Math.round(targetSim * 1000) / 1000,
         category_similarity: Math.round(categorySim * 1000) / 1000,
@@ -469,7 +442,10 @@ export async function findSimilarDrugs(drugbankId, limit = 20) {
   // Sort by score descending
   scoredDrugs.sort((a, b) => b.similarity_score - a.similarity_score);
 
-  return scoredDrugs.slice(0, limit);
+  return Promise.all(scoredDrugs.slice(0, limit).map(async ({ id, ...scores }) => ({
+    ...scores,
+    drug: await getDrugById(id),
+  })));
 }
 
 /**
